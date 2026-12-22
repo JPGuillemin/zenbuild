@@ -504,26 +504,80 @@ buildAppImage() {
   chmod 755 "${CWD}/${SRCPKG}"
   ( cd "${SRC}" && "${CWD}/${SRCPKG}" --appimage-extract >/dev/null 2>&1 ) || exit 1
 
+  local root desktop icon icon_value icon_name icon_ext bin_name wmclass candidate df ext
+  root="${SRC}/squashfs-root"
+  [[ -d "${root}" ]] || root="${SRC}"
+
   mkdir -p "${PKG}/usr/share/applications"
   mkdir -p "${PKG}/usr/share/icons/hicolor/48x48/apps"
   mkdir -p "${PKG}/usr/bin"
 
-  local desktop icon
-  desktop="$(find "${SRC}" -name "*${NAME}*.desktop" -print -quit)"
-  [[ -n "${desktop}" ]] && cp -f "${desktop}" "${PKG}/usr/share/applications/"
+  # Find the desktop file from the StartupWMClass value of any desktop file
+  # at the root of the squashfs, since its filename may not match NAME.
+  desktop=""
+  for df in "${root}"/*.desktop; do
+    [[ -e "${df}" ]] || continue
+    wmclass="$(sed -n 's/^StartupWMClass[[:space:]]*=[[:space:]]*//p' "${df}" \
+      | head -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    [[ -n "${wmclass}" ]] || continue
+    wmclass="${wmclass%.desktop}"
+    candidate="$(find "${root}" -type f -iname "${wmclass}.desktop" -print -quit)"
+    [[ -n "${candidate}" ]] || \
+      candidate="$(find "${root}" -type l -iname "${wmclass}.desktop" -print -quit)"
+    desktop="${candidate:-${df}}"
+    break
+  done
+  if [[ -z "${desktop}" ]]; then
+    for df in "${root}"/*.desktop; do
+      [[ -e "${df}" ]] || continue
+      desktop="${df}"
+      break
+    done
+  fi
+  [[ -n "${desktop}" ]] || \
+    desktop="$(find "${root}" -type f -name "*${NAME}*.desktop" -print -quit)"
+  [[ -n "${desktop}" ]] || \
+    desktop="$(find "${root}" -type f -name '*.desktop' -print -quit)"
+  [[ -n "${desktop}" ]] && cp -Lf "${desktop}" "${PKG}/usr/share/applications/"
 
-  icon="$(find "${SRC}" -name "*${NAME}*.png" -print -quit)"
-  [[ -n "${icon}" ]] && cp -f "${icon}" "${PKG}/usr/share/icons/hicolor/48x48/apps/"
+  # Locate the real image file (never a symlink) named after Icon=.
+  icon=""
+  icon_name=""
+  if [[ -n "${desktop}" ]]; then
+    icon_value="$(sed -n 's/^Icon[[:space:]]*=[[:space:]]*//p' "${desktop}" \
+      | head -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    if [[ -n "${icon_value}" ]]; then
+      icon_name="${icon_value##*/}"
+      case "${icon_name,,}" in
+        *.png|*.svg|*.svgz|*.xpm|*.jpg|*.jpeg|*.webp|*.ico)
+          icon="$(find "${root}" -type f -iname "${icon_name}" -print -quit)"
+          ;;
+        *)
+          for ext in png svg xpm jpg jpeg webp ico; do
+            icon="$(find "${root}" -type f -iname "${icon_name}.${ext}" -print -quit)"
+            [[ -n "${icon}" ]] && break
+          done
+          ;;
+      esac
+    fi
+  fi
+  if [[ -n "${icon}" ]]; then
+    cp -f "${icon}" "${PKG}/usr/share/icons/hicolor/48x48/apps/"
+    icon_name="$(basename "${icon}")"
+    bin_name="${icon_name%.*}"
+  else
+    bin_name="${NAME}"
+  fi
 
   for desktop in "${PKG}/usr/share/applications/"*.desktop; do
     [[ -e "${desktop}" ]] || continue
-    sed -i "s/^Exec=.*$/Exec=${NAME}  %U/g" "${desktop}"
-    sed -i "s/^TryExec=.*$/TryExec=${NAME}/g" "${desktop}"
+    sed -i "s/^Exec=.*$/Exec=${bin_name}  %U/g" "${desktop}"
+    sed -i "s/^TryExec=.*$/TryExec=${bin_name}/g" "${desktop}"
     grep -q '^NoDisplay=true' "${desktop}" && rm -f "${desktop}"
   done
 
-  cp "${CWD}/${SRCPKG}" "${PKG}/usr/bin/${NAME}"
-  chmod 755 "${PKG}/usr/bin/${NAME}"
+  cp "${CWD}/${SRCPKG}" "${PKG}/usr/bin/${bin_name}"
+  chmod 755 "${PKG}/usr/bin/${bin_name}"
 }
 
 buildSkel() {
